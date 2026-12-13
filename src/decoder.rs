@@ -48,6 +48,7 @@ impl Format {
     }
 }
 enum Source {
+    Dsd(Box<crate::dsd::Dsd>),
     Rust(Box<dyn FormatReader>, Box<dyn Codec>, u32),
     Media(IMFSourceReader),
 }
@@ -63,7 +64,10 @@ const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 impl Decoder {
     pub fn open(path: &Path) -> Result<Self> {
         let ext = crate::ext(path);
-        let (src, fmt) = if matches!(ext.as_str(), "wav" | "flac" | "mp3") {
+        let (src, fmt) = if crate::dsd::is_dsd(path) {
+            let (dec, fmt) = crate::dsd::Dsd::open(path)?;
+            (Source::Dsd(Box::new(dec)), fmt)
+        } else if matches!(ext.as_str(), "wav" | "flac" | "mp3") {
             let stream = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
             let mut hint = Hint::new();
             hint.with_extension(&ext);
@@ -130,6 +134,13 @@ impl Decoder {
             skip: None,
         })
     }
+    pub fn dsd_rate(&self) -> Option<u32> {
+        if let Source::Dsd(d) = &self.src {
+            Some(d.rate())
+        } else {
+            None
+        }
+    }
     // All CUE boundaries are rounded from the absolute frame index, never accumulated.
     pub fn range(&mut self, start: i64, end: i64, offset: f64) -> Result<f64> {
         let rate = self.fmt.rate as f64;
@@ -142,6 +153,7 @@ impl Decoder {
         self.pos = (first.saturating_add((offset * rate).round() as u64)).min(self.end - 1);
         if self.pos > 0 {
             match &mut self.src {
+                Source::Dsd(d) => d.seek(self.pos),
                 Source::Rust(file, codec, id) => {
                     file.seek(
                         SeekMode::Accurate,
@@ -171,6 +183,13 @@ impl Decoder {
         let ch = self.fmt.channels;
         while self.pos < self.end {
             let (ts, mut data) = match &mut self.src {
+                Source::Dsd(d) => {
+                    let samples = d.read(self.end)?;
+                    if samples.is_empty() {
+                        break;
+                    }
+                    (self.pos, samples)
+                }
                 Source::Rust(file, codec, id) => {
                     let packet = match file.next_packet() {
                         Ok(p) => p,

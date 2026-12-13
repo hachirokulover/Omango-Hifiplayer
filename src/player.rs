@@ -62,6 +62,8 @@ pub struct Player {
     pub search_at: Option<Instant>,
     pub keys: [bool; 4],
     pub hwnd: isize,
+    pub spectrum: crate::spectrum::Spectrum,
+    pub heat: Option<(u64, TextureHandle)>,
     serial: u64,
     active: bool,
     tx: Sender<Event>,
@@ -136,7 +138,10 @@ impl Player {
             .position(|d| d.key == key)
             .unwrap_or_default();
         let engine = Engine::new(devices[device].key.clone(), hwnd);
+        let fft_size = library::setting(&db, "fft_size").parse().unwrap_or(4096);
         let mut p = Self {
+            spectrum: crate::spectrum::Spectrum::new(fft_size),
+            heat: None,
             db,
             path,
             engine,
@@ -234,7 +239,7 @@ impl Player {
     pub fn import(&mut self, paths: Vec<PathBuf>) {
         let mut added = false;
         for p in paths {
-            if p.is_file() && library::audio(&p) {
+            if p.is_file() && library::audio(&p) && crate::ext(&p) != "iso" {
                 match library::inspect(&p, self.code) {
                     Ok(t) => self.play(t),
                     Err(e) => self.status = e.to_string(),
@@ -344,6 +349,7 @@ impl Player {
             }
         }
         self.state = self.engine.state.lock().unwrap().clone();
+        self.spectrum.tick(&self.state);
         if self.active && self.state.serial == self.serial && self.state.ended {
             self.active = false;
             self.step(true, true)

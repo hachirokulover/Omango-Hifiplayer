@@ -46,6 +46,9 @@ impl Track {
         }
     }
     pub fn quality(&self) -> String {
+        if self.bits == 1 {
+            return format!("DSD{}", self.rate / 44100);
+        }
         if self.bits > 0 {
             format!("{} / {} bit", self.codec, self.bits)
         } else {
@@ -95,11 +98,11 @@ pub fn save(db: &Connection, k: &str, v: &str) -> Result<()> {
 }
 pub fn add(db: &Connection, p: &Path) -> Result<()> {
     let p = std::path::absolute(p)?;
-    let is_cue = ext(&p) == "cue" && p.is_file();
-    ensure!(p.is_dir() || is_cue, "请选择文件夹或 CUE 文件");
+    let direct = matches!(ext(&p).as_str(), "cue" | "iso") && p.is_file();
+    ensure!(p.is_dir() || direct, "请选择文件夹、CUE 或 SACD ISO");
     db.execute(
         "INSERT OR IGNORE INTO roots(path,kind) VALUES(?,?)",
-        params![p.to_string_lossy(), is_cue],
+        params![p.to_string_lossy(), direct],
     )?;
     Ok(())
 }
@@ -212,10 +215,11 @@ pub fn neighbor(db: &Connection, t: &Track, next: bool) -> Result<Option<i64>> {
     Ok(db.query_row(&format!("SELECT id FROM tracks WHERE cue_path=? AND cue_track{op}? AND hidden=0 ORDER BY cue_track {ord} LIMIT 1"),params![t.cue,t.number],|r|r.get(0)).optional()?)
 }
 pub fn audio(p: &Path) -> bool {
-    matches!(
-        ext(p).as_str(),
-        "flac" | "wav" | "mp3" | "aac" | "m4a" | "wma"
-    )
+    crate::dsd::is_dsd(p)
+        || matches!(
+            ext(p).as_str(),
+            "flac" | "wav" | "mp3" | "aac" | "m4a" | "wma"
+        )
 }
 fn folder(p: &Path) -> String {
     p.parent()
@@ -281,8 +285,18 @@ fn shell_tags(p: &Path, t: &mut Track) {
         }
     }
 }
+fn tags(p: &Path) -> Option<lofty::file::TaggedFile> {
+    if crate::dsd::is_dsd(p) {
+        if ext(p) == "iso" {
+            return None;
+        }
+        return crate::dsd::tags(p);
+    }
+    Probe::open(p).and_then(|v| v.read()).ok()
+}
 pub fn inspect(p: &Path, cp: i32) -> Result<Track> {
-    let f = Decoder::open(p)?.fmt;
+    let dec = Decoder::open(p)?;
+    let f = dec.fmt;
     let (size, mtime) = sig(p)?;
     let mut t = Track {
         path: p.to_string_lossy().into_owned(),
@@ -298,7 +312,7 @@ pub fn inspect(p: &Path, cp: i32) -> Result<Track> {
             .to_string_lossy()
             .into_owned(),
         codec: ext(p).to_uppercase(),
-        rate: f.rate,
+        rate: dec.dsd_rate().unwrap_or(f.rate),
         bits: f.bits,
         channels: f.channels,
         duration: f.duration(),
@@ -307,7 +321,7 @@ pub fn inspect(p: &Path, cp: i32) -> Result<Track> {
         mtime,
         ..Default::default()
     };
-    if let Ok(file) = Probe::open(p).and_then(|v| v.read()) {
+    if let Some(file) = tags(p) {
         for a in file.tags().iter().chain(file.primary_tag()) {
             if let Some(s) = a.title().and_then(|s| tag(&s, cp)) {
                 t.title = s
@@ -374,7 +388,7 @@ fn riff_tags(p: &Path, cp: i32, t: &mut Track) -> Result<()> {
     Ok(())
 }
 pub fn artwork(p: &Path) -> Option<Vec<u8>> {
-    if let Ok(file) = Probe::open(p).and_then(|v| v.read()) {
+    if let Some(file) = tags(p) {
         for tag in file.tags() {
             if let Some(pic) = tag.pictures().first() {
                 if pic.data().len() < 32 * 1024 * 1024 {
@@ -446,6 +460,46 @@ impl Index<'_> {
     fn index(&self, p: &Path, root: i64) -> Result<usize> {
         let key = p.to_string_lossy();
         let signature = sig(p)?;
+        if ext(p) == "iso" {
+            let cached:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM tracks WHERE cue_path=? AND cue_size=? AND cue_mtime=? AND metadata_revision=?)",params![key,signature.0,signature.1,100_000+self.cp],|r|r.get(0))?;
+            if cached {
+                self.db.execute(
+                    "UPDATE tracks SET seen=?,root_id=? WHERE cue_path=?",
+                    params![self.stamp, root, key],
+                )?;
+                return Ok(0);
+            }
+            let disc = crate::sacd::Sacd::open(fs::File::open(p)?)?;
+            let tracks = disc.tracks(p)?;
+            let tx = self.db.unchecked_transaction()?;
+            for tr in &tracks {
+                let t = Track {
+                    path: key.to_string(),
+                    cue: key.to_string(),
+                    title: tr.title.clone(),
+                    artist: tr.artist.clone(),
+                    album: tr.album.clone(),
+                    codec: "ISO".into(),
+                    number: tr.number,
+                    start: tr.start,
+                    end: tr.end,
+                    channels: disc.channels,
+                    rate: 2_822_400,
+                    bits: 1,
+                    size: signature.0,
+                    mtime: signature.1,
+                    duration: (tr.end - tr.start) as f64 / 75.,
+                    ..Default::default()
+                };
+                self.write(&t, root, signature)?;
+            }
+            tx.execute(
+                "DELETE FROM tracks WHERE cue_path=? AND seen<>?",
+                params![key, self.stamp],
+            )?;
+            tx.commit()?;
+            return Ok(tracks.len());
+        }
         if ext(p) != "cue" {
             let sql = "UPDATE tracks SET seen=?1,root_id=?2
                 WHERE path=?3 AND file_size=?4 AND mtime=?5 AND metadata_revision=?6";
@@ -582,7 +636,7 @@ pub fn scan(
                 Ok(e) if e.file_type().is_file() && (audio(e.path()) || ext(e.path()) == "cue") => {
                     let key = e.path().to_string_lossy().to_lowercase();
                     if seen.insert(key) {
-                        files.push((id, e.into_path()))
+                        files.push((id, e.into_path(), direct))
                     }
                 }
                 Err(e) => {
@@ -593,14 +647,22 @@ pub fn scan(
             }
         }
     }
-    files.sort_by_key(|(_, p)| ext(p) != "cue");
+    files.sort_by_key(|(_, p, _)| ext(p) != "cue");
     let mut updates = 0;
-    for (i, (root, p)) in files.iter().enumerate() {
+    for (i, (root, p, direct)) in files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Ok("扫描已取消".into());
         }
         match idx.index(p, *root).with_context(|| p.display().to_string()) {
             Ok(n) => updates += n,
+            // A music folder may also contain ordinary data images. A user
+            // explicitly opening such a file should still get a clear error.
+            Err(e)
+                if !direct
+                    && matches!(
+                        e.downcast_ref::<scarletbook::Error>(),
+                        Some(scarletbook::Error::NotScarletbook)
+                    ) => {}
             Err(e) => {
                 errors.push(format!("{e:#}"));
                 ok.remove(root);

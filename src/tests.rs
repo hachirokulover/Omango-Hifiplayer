@@ -205,8 +205,15 @@ fn output() -> Result<()> {
         .expect("device not installed");
     let engine = Engine::new(dev.key.clone(), 0);
     let dir = tempfile::tempdir()?;
-    let f = dir.path().join("audio.wav");
-    wave(&f)?;
+    let f = if std::env::var_os("OMANGO_TEST_DSD").is_some() {
+        let f = dir.path().join("song.dsf");
+        fs::write(&f, dsf(2822400, &dsd_signal(2822400, 110)))?;
+        f
+    } else {
+        let f = dir.path().join("audio.wav");
+        wave(&f)?;
+        f
+    };
     let wait = |pred: fn(&State) -> bool| {
         let now = Instant::now();
         loop {
@@ -264,5 +271,198 @@ fn large_library() -> Result<()> {
         111
     );
     println!("Search + stats: {:?}", now.elapsed());
+    Ok(())
+}
+#[test]
+#[ignore = "Set OMANGO_ISO to the scarletbook synthetic images folder"]
+fn sacd_images() -> Result<()> {
+    let samples = std::env::var("OMANGO_ISO")?;
+    let dir = tempfile::tempdir()?;
+    let dbpath = dir.path().join("index.sqlite3");
+    let db = init(&dbpath)?;
+    for (file, ch) in [
+        ("full-text", 2),
+        ("dsd-stereo-mch-2048", 2),
+        ("dst-features-2ch-6ch", 2),
+        ("dsd-5ch-only", 5),
+        ("dst-stereo-5ch-2064", 2),
+    ] {
+        let p = Path::new(&samples).join(format!("{file}.iso"));
+        let disc = crate::sacd::Sacd::open(fs::File::open(&p)?)?;
+        let tracks = disc.tracks(&p)?;
+        println!(
+            "{file}: {} channels, {} tracks",
+            disc.channels,
+            tracks.len()
+        );
+        assert_eq!(disc.channels, ch);
+        if file == "full-text" {
+            assert_eq!(tracks.len(), 3);
+            assert_eq!(tracks[0].title, "Title 1");
+            assert_eq!(tracks[0].album, "Album title");
+            add(&db, &p)?;
+        }
+        let all = decode(&p, 0, -1, 0.)?;
+        assert_eq!(all.len(), disc.frames as usize * 1176 * ch);
+        assert!(all.iter().any(|x| x.abs() > 1e-6));
+        for t in tracks {
+            let v = decode(&p, t.start, t.end, 0.)?;
+            assert!(v == all[t.start as usize * 1176 * ch..t.end as usize * 1176 * ch]);
+            let mid = v.len() / ch / 2;
+            let tail = decode(&p, t.start, t.end, mid as f64 / 88200.)?;
+            assert!(tail == v[mid * ch..]);
+        }
+    }
+    scan(&dbpath, Arc::default(), |_| {})?;
+    let ids = query(&db, &Query::default())?.ids;
+    assert_eq!(ids.len(), 3);
+    let t = get(&db, ids[0])?;
+    assert_eq!(t.codec, "ISO");
+    assert_eq!(t.rate, 2822400);
+    let bad = dir.path().join("ordinary.iso");
+    fs::write(&bad, b"Not a SACD")?;
+    assert!(Decoder::open(&bad).is_err());
+    add(&db, dir.path())?;
+    assert!(scan(&dbpath, Arc::default(), |_| {})?.contains("更新 0"));
+    add(&db, &bad)?;
+    assert!(scan(&dbpath, Arc::default(), |_| {})?.contains("未能读取"));
+    assert_eq!(query(&db, &Query::default())?.ids, ids);
+    Ok(())
+}
+fn dsd_signal(rate: u32, frames: usize) -> Vec<u8> {
+    let mut out = vec![];
+    let mut err = 0.;
+    for i in 0..frames * 4704 * rate as usize / 2822400 {
+        let mut x = 0u8;
+        for j in 0..8 {
+            let t = (i * 8 + j) as f64 / rate as f64;
+            err += 0.4 * (t * std::f64::consts::TAU * 1200.).sin();
+            x = (x << 1) | u8::from(err >= 0.);
+            err -= if err >= 0. { 1. } else { -1. };
+        }
+        out.extend([x, !x]);
+    }
+    out
+}
+fn dsf(rate: u32, data: &[u8]) -> Vec<u8> {
+    let mut v = vec![0; 92];
+    v[..4].copy_from_slice(b"DSD ");
+    v[28..32].copy_from_slice(b"fmt ");
+    v[80..84].copy_from_slice(b"data");
+    for (i, n) in [
+        (4, 28u32),
+        (32, 52),
+        (40, 1),
+        (48, 2),
+        (52, 2),
+        (56, rate),
+        (60, 1),
+        (72, 4096),
+    ] {
+        v[i..i + 4].copy_from_slice(&n.to_le_bytes())
+    }
+    v[64..72].copy_from_slice(&(data.len() as u64 * 4).to_le_bytes());
+    for block in data.chunks(8192) {
+        for c in 0..2 {
+            let offset = v.len();
+            v.resize(offset + 4096, 0);
+            for (i, pair) in block.as_chunks::<2>().0.iter().enumerate() {
+                v[offset + i] = pair[c].reverse_bits()
+            }
+        }
+    }
+    let n = v.len() as u64;
+    v[84..92].copy_from_slice(&(n - 80).to_le_bytes());
+    v[20..28].copy_from_slice(&n.to_le_bytes());
+    v.extend(b"ID3\x03\0\0\0\0\0\x0fTIT2\0\0\0\x05\0\0\x03Test");
+    let n = v.len() as u64;
+    v[12..20].copy_from_slice(&n.to_le_bytes());
+    v
+}
+fn dff(rate: u32, data: &[u8], compressed: bool) -> Vec<u8> {
+    fn chunk(id: &[u8], b: &[u8]) -> Vec<u8> {
+        let mut v = id.to_vec();
+        v.extend((b.len() as u64).to_be_bytes());
+        v.extend(b);
+        if !b.len().is_multiple_of(2) {
+            v.push(0)
+        }
+        v
+    }
+    let mut p = b"SND ".to_vec();
+    p.extend(chunk(b"FS  ", &rate.to_be_bytes()));
+    p.extend(chunk(b"CHNL", b"\0\x02SLFTSRGT"));
+    p.extend(chunk(
+        b"CMPR",
+        if compressed { b"DST \0" } else { b"DSD \0" },
+    ));
+    let mut main = b"DSD ".to_vec();
+    main.extend(chunk(b"PROP", &p));
+    if compressed {
+        let mut frames = ((data.len() / 9408) as u32).to_be_bytes().to_vec();
+        frames.extend(75u16.to_be_bytes());
+        let mut body = chunk(b"FRTE", &frames);
+        for frame in data.chunks(9408) {
+            let mut coded = vec![0];
+            coded.extend(frame);
+            body.extend(chunk(b"DSTF", &coded))
+        }
+        main.extend(chunk(b"DST ", &body))
+    } else {
+        main.extend(chunk(b"DSD ", data))
+    }
+    chunk(b"FRM8", &main)
+}
+#[test]
+fn dsd_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let a = dir.path().join("sample.dsf");
+    let b = dir.path().join("sample.dff");
+    for factor in [1, 2, 4, 8] {
+        let rate = 2822400 * factor;
+        let data = dsd_signal(rate, 8);
+        fs::write(&a, dsf(rate, &data))?;
+        fs::write(&b, dff(rate, &data, false))?;
+        let t = inspect(&a, 0)?;
+        assert_eq!(t.title, "Test");
+        assert_eq!(t.rate, rate);
+        assert_eq!(t.bits, 1);
+        let full = decode(&a, 0, -1, 0.)?;
+        assert_eq!(full.len(), 8 * 1176 * 2);
+        assert!(full == decode(&b, 0, -1, 0.)?);
+        let mut msb = dsf(rate, &data);
+        msb[60] = 8;
+        let end = u64::from_le_bytes(msb[20..28].try_into()?) as usize;
+        for x in &mut msb[92..end] {
+            *x = x.reverse_bits();
+        }
+        fs::write(&a, msb)?;
+        assert!(full == decode(&a, 0, -1, 0.)?);
+        assert!(decode(&a, 1, 6, 1. / 75.)? == full[4704..14112]);
+        let mut mse = 0.;
+        for i in 40..9000 {
+            let expected = 0.4 * (i as f64 * std::f64::consts::TAU * 1200. / 88200.).sin();
+            mse += (full[i * 2] as f64 - expected).powi(2);
+            assert!((full[i * 2] + full[i * 2 + 1]).abs() < 1e-5);
+        }
+        assert!((mse / 8960.).sqrt() < 0.012);
+        if factor == 1 {
+            let mut compressed = dff(rate, &data, true);
+            let id3 = &dsf(rate, &data)[end..];
+            compressed.extend(b"ID3 ");
+            compressed.extend((id3.len() as u64).to_be_bytes());
+            compressed.extend(id3);
+            compressed.push(0);
+            let size = (compressed.len() - 12) as u64;
+            compressed[4..12].copy_from_slice(&size.to_be_bytes());
+            fs::write(&b, compressed)?;
+            assert_eq!(inspect(&b, 0)?.title, "Test");
+            assert!(full == decode(&b, 0, -1, 0.)?);
+        }
+    }
+    fs::write(&a, b"DSD ")?;
+    assert!(Decoder::open(&a).is_err());
+    fs::write(&b, b"FRM8")?;
+    assert!(Decoder::open(&b).is_err());
     Ok(())
 }

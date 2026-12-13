@@ -98,14 +98,14 @@ impl Layout {
 }
 const CAP: usize = 131072;
 // Single producer, single consumer. Commit complete interleaved frames only.
-struct Ring {
+#[derive(Debug)]
+pub(crate) struct Ring {
     data: Box<[AtomicU32]>,
     ch: usize,
     read: AtomicUsize,
     write: AtomicUsize,
     paused: AtomicBool,
     gain: AtomicU32,
-    peak: AtomicU32,
 }
 impl Ring {
     fn new(ch: usize, gain: f32, paused: bool) -> Self {
@@ -116,15 +116,25 @@ impl Ring {
             write: 0.into(),
             paused: paused.into(),
             gain: gain.to_bits().into(),
-            peak: 0.into(),
         }
+    }
+    // The producer leaves half of the ring free. Recent consumed frames can
+    // be sampled by the UI without copying data in either output callback.
+    pub fn consumed(&self) -> usize {
+        self.read.load(Acquire)
+    }
+    pub fn channels(&self) -> usize {
+        self.ch
+    }
+    pub fn sample(&self, i: usize, c: usize) -> f32 {
+        f32::from_bits(self.data[(i % CAP) * self.ch + c].load(Relaxed))
     }
     fn available(&self) -> usize {
         self.write.load(Acquire) - self.read.load(Acquire)
     }
     fn push(&self, v: &[f32]) -> usize {
         let w = self.write.load(Relaxed);
-        let n = (CAP - self.available()).min(v.len() / self.ch);
+        let n = (CAP / 2 - self.available()).min(v.len() / self.ch);
         for (i, x) in v[..n * self.ch].iter().enumerate() {
             self.data[(w * self.ch + i) % self.data.len()].store(x.to_bits(), Relaxed)
         }
@@ -139,7 +149,7 @@ impl Ring {
             self.available().min(n)
         };
         let volume = f32::from_bits(self.gain.load(Relaxed));
-        let mut peak = 0f32;
+
         for i in 0..n {
             for c in 0..self.ch {
                 let x = if i < count {
@@ -147,11 +157,11 @@ impl Ring {
                 } else {
                     0.
                 };
-                peak = peak.max(x.abs());
+
                 put(i, c, x)
             }
         }
-        self.peak.store(peak.to_bits(), Relaxed);
+
         self.read.store(r + count, Release)
     }
 }
@@ -290,7 +300,9 @@ pub struct State {
     pub position: f64,
     pub duration: f64,
     pub info: String,
-    pub peak: f32,
+    pub ring: Option<Arc<Ring>>,
+    pub rate: u32,
+    pub latency_frames: usize,
     pub error: String,
 }
 #[derive(Clone, Default)]
@@ -391,7 +403,14 @@ impl Stream {
             unsafe { w.client.Start()? }
             (Output::Was(w), latency, name)
         };
-        s.info = format!("{name} · {} Hz", f.rate);
+        s.info = if let Some(rate) = decoder.dsd_rate() {
+            format!("DSD{} → PCM {} Hz · {name}", rate / 44100, f.rate)
+        } else {
+            format!("{name} · {} Hz", f.rate)
+        };
+        s.ring = Some(ring.clone());
+        s.rate = f.rate;
+        s.latency_frames = (latency * f.rate as f64) as usize;
         s.playing = true;
         Ok(Self {
             out,
@@ -417,7 +436,7 @@ impl Stream {
             Output::Was(w) => w.fill(&self.ring)?,
             Output::Asio(a) => ensure!(!a.fault(), "ASIO 设备已重置，请重新播放"),
         }
-        s.peak = f32::from_bits(self.ring.peak.load(Relaxed));
+
         s.position = self.base
             + (self.ring.read.load(Acquire) as f64 / self.decoder.fmt.rate as f64 - self.latency)
                 .max(0.);
@@ -503,7 +522,7 @@ fn run(rx: Receiver<Cmd>, view: &Mutex<State>, mut key: String, hwnd: isize) -> 
                     state.playing = false;
                     state.ended = true;
                     state.position = state.duration;
-                    state.peak = 0.;
+                    state.ring = None;
                 }
             }
             Ok(())
@@ -519,4 +538,49 @@ fn run(rx: Receiver<Cmd>, view: &Mutex<State>, mut key: String, hwnd: isize) -> 
         view.lock().unwrap().clone_from(&state);
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spectrum::{Spectrum, BINS, SIZES};
+    #[test]
+    fn fft_tracks_stereo_and_clears() {
+        let rate = 48000;
+        let r = Arc::new(Ring::new(2, 1., false));
+        let signal = (0..32768)
+            .flat_map(|i| {
+                let v = 0.5 * (i as f32 * std::f32::consts::TAU / 32.).sin();
+                [v, -v]
+            })
+            .collect::<Vec<_>>();
+        r.push(&signal);
+        r.render(32768, |_, _, _| {});
+        let mut s = State {
+            playing: true,
+            ring: Some(r),
+            rate,
+            ..Default::default()
+        };
+        for size in SIZES {
+            let mut spectrum = Spectrum::new(size);
+            std::thread::sleep(Duration::from_millis(35));
+            spectrum.tick(&s);
+            let (i, peak) = spectrum
+                .bars
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap();
+            let freq = 20. * 1000_f32.powf((i as f32 + 0.5) / BINS as f32);
+            assert!((freq - 1500.).abs() < 50.);
+            assert!((peak * 90. - 90. + 6.02).abs() < 0.03);
+            s.paused = true;
+            let rev = spectrum.revision;
+            spectrum.tick(&s);
+            assert_eq!(spectrum.revision, rev);
+            s.paused = false;
+            spectrum.tick(&State::default());
+            assert!(spectrum.history.iter().all(|v| *v == 0.));
+        }
+    }
 }

@@ -1,4 +1,9 @@
-use crate::{order::MODES, player::Player, NAME};
+use crate::{
+    order::MODES,
+    player::Player,
+    spectrum::{Spectrum, BINS, HISTORY, SIZES},
+    NAME,
+};
 use eframe::egui::*;
 use std::{
     path::PathBuf,
@@ -239,59 +244,7 @@ impl Player {
         }
         txt(ui, 59., 42., NAME, 18., PAPER);
         txt(ui, 24., 81., "By KAMIJIN STUDIO", 13., MUTED);
-        txt(
-            ui,
-            24.,
-            if h < 572. { 113. } else { 132. },
-            "音乐库",
-            14.,
-            MUTED,
-        );
-        for (i, s) in NAV.iter().enumerate() {
-            let r = rect(
-                14.,
-                if h < 572. {
-                    132. + i as f32 * 44.
-                } else {
-                    155. + i as f32 * 47.
-                },
-                200.,
-                41.,
-            );
-            let res = ui
-                .interact(r, Id::new(("nav", i)), Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            let active = i == self.query.filter;
-            if active || res.hovered() {
-                p.rect_filled(r, 9, if active { BLUE } else { HOVER });
-            }
-            if active {
-                p.rect_filled(rect(r.left(), r.center().y - 9., 3., 18.), 2, ORANGE);
-            }
-            let color = if active { PEACH } else { PAPER };
-            center(ui, rect(23., r.top(), 32., 41.), GLYPHS[i], 18., color);
-            txt(ui, 66., r.center().y, s, 16., color);
-            if res.clicked() {
-                self.query.filter = i;
-                self.query.group = None;
-                self.groups.clear();
-                self.refresh()
-            }
-        }
-        if h > 610. {
-            let y = h - 167.;
-            for i in 0..44 {
-                let s = i as f32 / 44.;
-                let n = 3.
-                    + (s * 13.).sin().abs() * 9.
-                    + (s * std::f32::consts::PI).sin().max(0.) * self.state.peak.min(1.) * 52.;
-                p.rect_filled(
-                    rect(22. + i as f32 * 4.2, y - n, 2., n),
-                    1,
-                    gradient(0.32 + s * 0.68),
-                );
-            }
-        }
+        self.plots(ui, h);
         let y = h - 130.;
         p.hline(21.0..=206., y, Stroke::new(1_f32, LINE));
         txt(ui, 22., y + 26., "音频输出", 14., MUTED);
@@ -313,7 +266,7 @@ impl Player {
             if self.devices[self.device].key.starts_with('0') {
                 "系统混音 · 共享输出"
             } else {
-                "按源采样率协商"
+                "按解码后的采样率协商"
             },
             13.,
             PEACH,
@@ -352,10 +305,20 @@ impl Player {
                 ui,
                 rect(130., y + 82., bx - 139., 24.),
                 &format!(
-                    "{}{} · {} kHz",
-                    if t.number > 0 { "CUE · " } else { "" },
+                    "{}{} · {}",
+                    if t.codec == "ISO" {
+                        "SACD · "
+                    } else if t.number > 0 {
+                        "CUE · "
+                    } else {
+                        ""
+                    },
                     t.quality(),
-                    t.rate as f64 / 1000.
+                    if t.bits == 1 {
+                        format!("{} MHz", t.rate as f64 / 1_000_000.)
+                    } else {
+                        format!("{} kHz", t.rate as f64 / 1000.)
+                    }
                 ),
                 13.,
                 PEACH,
@@ -495,11 +458,29 @@ impl Player {
     fn header(&mut self, ui: &mut Ui, w: f32) {
         let p = ui.painter().clone();
         let x = 255.;
-        txt(ui, x, 42., NAV[self.query.filter], 30., PAPER);
+        let mut filter = self.query.filter;
+        let label = format!("{}    {}", GLYPHS[filter], NAV[filter]);
+        combo(
+            ui,
+            rect(x, 20., 189., 38.),
+            "library-filter",
+            &label,
+            |ui| {
+                for (i, name) in NAV.iter().enumerate() {
+                    ui.selectable_value(&mut filter, i, format!("{}    {name}", GLYPHS[i]));
+                }
+            },
+        );
+        if filter != self.query.filter {
+            self.query.filter = filter;
+            self.query.group = None;
+            self.groups.clear();
+            self.refresh();
+        }
         txt(
             ui,
             x,
-            80.,
+            79.,
             format!(
                 "{} 首曲目    /    曲库共 {} 张专辑",
                 self.order.ids.len(),
@@ -517,7 +498,7 @@ impl Player {
                 gradient(a),
             );
         }
-        if button(ui, rect(w - 418., 33., 103., 40.), "导入 CUE", false) {
+        if button(ui, rect(w - 452., 33., 137., 40.), "导入 CUE / ISO", false) {
             self.pick(true)
         }
         if button(ui, rect(w - 303., 33., 150., 40.), "＋  添加文件夹", true) {
@@ -798,7 +779,7 @@ impl Player {
     fn pick(&mut self, cue: bool) {
         if cue {
             if let Some(paths) = rfd::FileDialog::new()
-                .add_filter("CUE", &["cue"])
+                .add_filter("CUE / SACD ISO", &["cue", "iso"])
                 .pick_files()
             {
                 self.import(paths)
@@ -899,12 +880,18 @@ impl eframe::App for Player {
         #[cfg(feature = "preview")]
         if let Some(file) = std::env::var_os("OMANGO_PREVIEW") {
             self.frames += 1;
-            if self.frames == 35 {
+            let play = std::env::var_os("OMANGO_PREVIEW_PLAY").is_some();
+            if self.frames == if play { 20 } else { 35 } {
                 if let Some(&id) = self.order.ids.first() {
-                    self.selected = self.row(id)
+                    self.selected = self.row(id);
+                    if play {
+                        self.gain = 0.;
+                        self.volume();
+                        self.toggle()
+                    }
                 }
             }
-            if self.frames == 45 {
+            if self.frames == if play { 480 } else { 45 } {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }
             if let Some(image) = ctx.input(|i| {
@@ -928,5 +915,162 @@ impl eframe::App for Player {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
         }
+    }
+}
+impl Player {
+    fn plots(&mut self, ui: &mut Ui, h: f32) {
+        let p = ui.painter().clone();
+        let ready = self.state.playing;
+        let state = if !ready {
+            "待机"
+        } else if self.state.paused {
+            "暂停"
+        } else {
+            "实时"
+        };
+        txt(ui, 21., 119., "音频声谱", 17., PAPER);
+        p.circle_filled(
+            pos2(167., 119.),
+            3.,
+            if ready && !self.state.paused {
+                ORANGE
+            } else {
+                STEEL
+            },
+        );
+        txt(ui, 176., 119., state, 12., MUTED);
+        let mut size = self.spectrum.size();
+        let old = size;
+        txt(ui, 21., h - 178., "FFT 大小", 14., MUTED);
+        combo(
+            ui,
+            rect(97., h - 195., 111., 35.),
+            "fft",
+            &size.to_string(),
+            |ui| {
+                for n in SIZES {
+                    ui.selectable_value(&mut size, n, n.to_string());
+                }
+            },
+        );
+        if size != old {
+            self.spectrum = Spectrum::new(size);
+            self.heat = None;
+            self.set("fft_size", size.to_string())
+        }
+        let spectrum = &self.spectrum;
+        let top = 144.;
+        let bottom = h - 237.;
+        let split = top + (bottom - top) * 0.42;
+        let bars = rect(20., top, 188., split - top);
+        let history = rect(20., split + 9., 188., bottom - split - 9.);
+        p.rect_filled(bars, 6, INK);
+        for i in 0..4 {
+            let y = bars.top() + bars.height() * i as f32 / 3.;
+            p.hline(bars.x_range(), y, Stroke::new(0.75_f32, LINE));
+        }
+        for (i, group) in spectrum.bars.chunks(4).enumerate() {
+            let v = group.iter().copied().fold(0f32, f32::max);
+            let x = bars.left() + 1. + i as f32 * bars.width() / 32.;
+            let height = (v * bars.height()).max(1.);
+            p.rect_filled(
+                rect(x, bars.bottom() - height, 4.2, height),
+                1,
+                if v == 0. {
+                    LINE
+                } else {
+                    gradient(0.34 + 0.66 * v)
+                },
+            );
+        }
+        if !ready {
+            center(ui, bars, "播放音乐后显示", 13., MUTED)
+        }
+        if self
+            .heat
+            .as_ref()
+            .is_none_or(|(rev, _)| *rev != spectrum.revision)
+        {
+            let pixels = spectrum.history.iter().map(|&v| gradient(v)).collect();
+            let image = ColorImage {
+                size: [BINS, HISTORY],
+                pixels,
+            };
+            if let Some((rev, texture)) = &mut self.heat {
+                texture.set(image, TextureOptions::LINEAR);
+                *rev = spectrum.revision
+            } else {
+                self.heat = Some((
+                    spectrum.revision,
+                    ui.ctx().load_texture("声谱", image, TextureOptions::LINEAR),
+                ))
+            }
+        }
+        if let Some((_, texture)) = &self.heat {
+            Image::new((texture.id(), history.size()))
+                .corner_radius(5)
+                .paint_at(ui, history)
+        }
+        for i in 0..4 {
+            let x = history.left() + history.width() * i as f32 / 3.;
+            let hz = 20. * (spectrum.max_hz() / 20.).powf(i as f32 / 3.);
+            let label = if hz >= 1000. {
+                format!("{:.1}k", hz / 1000.).replace(".0k", "k")
+            } else {
+                format!("{hz:.0}")
+            };
+            if i == 1 || i == 2 {
+                p.vline(
+                    x,
+                    history.y_range(),
+                    Stroke::new(0.7_f32, Color32::from_white_alpha(30)),
+                );
+            }
+            p.text(
+                pos2(x, bottom + 13.),
+                [
+                    Align2::LEFT_CENTER,
+                    Align2::CENTER_CENTER,
+                    Align2::CENTER_CENTER,
+                    Align2::RIGHT_CENTER,
+                ][i],
+                if i == 3 { format!("{label} Hz") } else { label },
+                FontId::proportional(12.),
+                MUTED,
+            );
+        }
+        for i in 0..94 {
+            p.rect_filled(
+                rect(20. + i as f32 * 2., bottom + 27., 2.1, 3.),
+                0,
+                gradient(i as f32 / 93.),
+            );
+        }
+        let r = ui.interact(history, Id::new("heat"), Sense::hover());
+        let tip = if let Some(pt) = r.hover_pos().filter(|_| ready) {
+            let x = ((pt.x - history.left()) / history.width()).clamp(0., 1.);
+            let hz = 20. * (spectrum.max_hz() / 20.).powf(x);
+            let col = ((x * BINS as f32) as usize).min(BINS - 1);
+            let row = (((pt.y - history.top()) / history.height() * HISTORY as f32) as usize)
+                .min(HISTORY - 1);
+            format!(
+                "{hz:.0} Hz · {:.1} dBFS\n频率从左到右，最新声音在底部\nFFT 分辨率 {:.2} Hz",
+                spectrum.history[row * BINS + col] * 90. - 90.,
+                spectrum.rate as f32 / size as f32
+            )
+        } else {
+            "横轴为频率，最新声音在底部。深蓝到橙色对应 −90 至 0 dBFS。".into()
+        };
+        r.on_hover_text(tip);
+        let sub = if spectrum.rate == 0 {
+            "小窗口响应快，大窗口频率更细".into()
+        } else {
+            format!(
+                "Δf  {:.1} Hz    ·    窗长 {:.0} ms",
+                spectrum.rate as f32 / size as f32,
+                1000. * size as f32 / spectrum.rate as f32
+            )
+        };
+        txt(ui, 21., h - 144., sub, 12., MUTED);
     }
 }

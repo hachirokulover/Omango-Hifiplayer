@@ -1,4 +1,4 @@
-Omango-Hifiplayer 2.0.0 • Windows x64
+Omango-Hifiplayer 2.1.0 • Windows x64
 Third-party Cargo packages, license expressions, text IDs and sources
 
 ab_glyph 0.2.33 | Apache-2.0 | 4bf96504d6
@@ -219,6 +219,8 @@ rustversion 1.0.23 | MIT OR Apache-2.0 | 85ad950cce, 30fefc3a7d
 https://crates.io/crates/rustversion/1.0.23
 same-file 1.0.6 | Unlicense/MIT | 65314a6c96, 739620ea44
 https://crates.io/crates/same-file/1.0.6
+scarletbook 1.3.2 | MIT OR Apache-2.0 | be856003d5, 283ea6cc29
+https://crates.io/crates/scarletbook/1.3.2
 scopeguard 1.2.0 | MIT OR Apache-2.0 | 954f335b8b, 1a6aa2616e
 https://crates.io/crates/scopeguard/1.2.0
 serde 1.0.230 | MIT OR Apache-2.0 | 85ad950cce, 30fefc3a7d
@@ -267,6 +269,10 @@ synstructure 0.14.0 | MIT | 3a036676ec
 https://crates.io/crates/synstructure/0.14.0
 tempfile 3.27.0 | MIT OR Apache-2.0 | 954f335b8b, 7bdd5c5e8a
 https://crates.io/crates/tempfile/3.27.0
+thiserror 2.0.21 | MIT OR Apache-2.0 | 30fefc3a7d, 954f335b8b
+https://crates.io/crates/thiserror/2.0.21
+thiserror-impl 2.0.21 | MIT OR Apache-2.0 | 30fefc3a7d, 954f335b8b
+https://crates.io/crates/thiserror-impl/2.0.21
 tiff 0.11.3 | MIT | 8aaaf39c2b
 https://crates.io/crates/tiff/0.11.3
 tinystr 0.8.5 | Unicode-3.0 | cde87abe22
@@ -6744,3 +6750,27 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
+
+
+------- be856003d5 -------
+MIT License
+
+Copyright (c) 2026 The scarletbook-rs authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

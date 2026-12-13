@@ -2,9 +2,12 @@
 mod audio;
 mod cue;
 mod decoder;
+mod dsd;
 mod library;
 mod order;
 mod player;
+mod sacd;
+mod spectrum;
 #[cfg(test)]
 mod tests;
 mod ui;

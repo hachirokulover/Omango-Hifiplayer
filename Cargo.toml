@@ -1,12 +1,13 @@
 [package]
 name = "omango-hifiplayer"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
-description = "Omango-Hifiplayer · Windows local music player with CUE, ASIO and WASAPI"
+description = "Omango-Hifiplayer · Windows local music player with DSD, SACD ISO, CUE, ASIO and WASAPI"
 repository = "https://github.com/hachirokulover/Omango-Hifiplayer"
 
 [dependencies]
+scarletbook = "=1.3.2"
 raw-window-handle = "0.6"
 anyhow = "1"
 eframe = {version = "0.31.1", default-features=false, features=["glow","default_fonts"]}
