@@ -1,0 +1,32 @@
+[package]
+name = "omango-hifiplayer"
+version = "2.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Omango-Hifiplayer · Windows local music player with CUE, ASIO and WASAPI"
+repository = "https://github.com/hachirokulover/Omango-Hifiplayer"
+
+[dependencies]
+raw-window-handle = "0.6"
+anyhow = "1"
+eframe = {version = "0.31.1", default-features=false, features=["glow","default_fonts"]}
+image = {version="0.25",default-features=false,features=["jpeg","png","bmp"]}
+rfd = "0.15"
+rusqlite = {version="0.34", features=["bundled"]}
+rand = "0.8"
+encoding_rs = "0.8"
+walkdir = "2"
+lofty = "0.22"
+symphonia = {version="0.5",default-features=false,features=["flac","wav","pcm","mp3","adpcm"]}
+winreg = "0.55"
+windows = {version="0.58", features=["Win32_Foundation","Win32_System_Com","Win32_UI_Shell_PropertiesSystem","Win32_UI_WindowsAndMessaging","Win32_Media_Audio","Win32_Media_MediaFoundation","Win32_UI_Input_KeyboardAndMouse"]}
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+opt-level = 2
+
+
+[features]
+preview = []

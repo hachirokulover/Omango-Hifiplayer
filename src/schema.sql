@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS roots(id INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS tracks(id INTEGER PRIMARY KEY,root_id INTEGER REFERENCES roots(id),path TEXT NOT NULL UNIQUE COLLATE NOCASE,title TEXT NOT NULL,artist TEXT NOT NULL,album TEXT NOT NULL,codec TEXT NOT NULL,sample_rate INTEGER,bit_depth INTEGER,channels INTEGER,duration REAL,file_size INTEGER,mtime INTEGER,seen INTEGER,favorite INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS tracks_title ON tracks(title COLLATE NOCASE,id);
+CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist COLLATE NOCASE,id);
+CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album COLLATE NOCASE,id);
+CREATE INDEX IF NOT EXISTS tracks_root_seen ON tracks(root_id,seen);
+CREATE INDEX IF NOT EXISTS tracks_favorite ON tracks(favorite,title COLLATE NOCASE,id);
+CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(title,artist,album,path,content='tracks',content_rowid='id',tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS tracks_ai AFTER INSERT ON tracks BEGIN INSERT INTO tracks_fts(rowid,title,artist,album,path) VALUES(new.id,new.title,new.artist,new.album,new.path);END;
+CREATE TRIGGER IF NOT EXISTS tracks_ad AFTER DELETE ON tracks BEGIN INSERT INTO tracks_fts(tracks_fts,rowid,title,artist,album,path) VALUES('delete',old.id,old.title,old.artist,old.album,old.path);END;
+CREATE TRIGGER IF NOT EXISTS tracks_au AFTER UPDATE OF title,artist,album,path ON tracks BEGIN INSERT INTO tracks_fts(tracks_fts,rowid,title,artist,album,path) VALUES('delete',old.id,old.title,old.artist,old.album,old.path);INSERT INTO tracks_fts(rowid,title,artist,album,path) VALUES(new.id,new.title,new.artist,new.album,new.path);END;
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);

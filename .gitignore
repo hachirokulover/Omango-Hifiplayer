@@ -1,0 +1,7 @@
+/target/
+*.sqlite3*
+*.log
+*.exe
+.env
+.idea/
+.vscode/
